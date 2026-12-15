@@ -1208,6 +1208,9 @@
     user-select: none;
   }
   .sb-btn:hover { color: var(--accent); border-color: var(--accent); }
+  #undoBtn.empty { opacity: 0.45; }
+  #undoBtn.flash { color: var(--accent); border-color: var(--accent); }
+  #undoBtn.recording { color: var(--accent); border-color: var(--accent); animation: key-waiting-pulse 0.8s ease-in-out infinite; }
   .bg-preset {
     aspect-ratio: 16/9;
     border-radius: var(--radius);
@@ -2557,6 +2560,7 @@
       <div class="sb-item"><span>browser: <span id="sbBrowser" style="color:var(--text2)">—</span></span></div>
     </div>
     <div style="display:flex;align-items:center;gap:10px;">
+      <button class="sb-btn" id="undoBtn" title="undo last change · right-click to change hotkey">↶ undo</button>
       <button class="sb-btn" id="layoutLockBtn" title="Lock/unlock widget positions">⠿ unlock widgets</button>
       <button class="sb-btn" id="clockVizOpenBtn" title="Top widget visualizer">top widget</button>
       <button class="sb-btn" id="bgBtn" title="Change background">wallpaper</button>
@@ -6975,7 +6979,10 @@ try { bmRows = JSON.parse(localStorage.getItem('sp_bm_rows') || '{}') || {}; } c
 let bmCtxRow = null;       // row under the last right-click in the grid
 let bmRowDragSrc = null;   // row name being dragged (row reorder)
 
-function saveBmRows() { try { localStorage.setItem('sp_bm_rows', JSON.stringify(bmRows)); } catch (e) {} }
+function saveBmRows() {
+  try { localStorage.setItem('sp_bm_rows', JSON.stringify(bmRows)); } catch (e) {}
+  try { localStorage.setItem('sp_last_updated', Date.now().toString()); if (typeof fbPush === 'function') fbPush(); } catch (e) {}
+}
 
 // stored order + any row named on a bookmark but missing from the list (e.g. after a sync)
 function bmRowsFor(cat) {
@@ -7200,6 +7207,204 @@ bmRowCtxMenu.querySelector('#bmRowCtxDelete').addEventListener('click', () => {
 document.addEventListener('click', e => {
   if (!e.target.closest('#bmRowCtxMenu')) bmRowCtxMenu.classList.remove('visible');
 });
+
+// ══════════════════════════════
+//  PAGE UNDO — status bar button + hotkey (default Ctrl+Z).
+//  Every change to saved page data (bookmarks, rows, osint, todos, engines,
+//  feeds, socials, quick links, greeting, wallpaper, font, layout…) goes through
+//  localStorage, so undo records the previous value of each saved key.
+//  Writes landing within GROUP_MS of each other count as one step (one action
+//  often saves several keys). Cloud pulls and typing in the notepad are not
+//  recorded. The history lives in sessionStorage: it survives a reload of this
+//  tab but not closing it.
+// ══════════════════════════════
+const spUndo = (() => {
+  const TRACK = {
+    sp_bookmarks: 'bookmarks', sp_bm_rows: 'bookmark rows', sp_osint: 'osint',
+    sp_todos: 'todos', sp_todoLists: 'todo lists', sp_feeds: 'feeds',
+    sp_engines_custom: 'search engines', sp_engines_order: 'search engines',
+    sp_engines_deleted: 'search engines', sp_engines_suborders: 'search engines',
+    sp_socials: 'socials', sp_quick: 'quick access', sp_greet: 'greeting',
+    sp_bg: 'wallpaper', sp_font: 'font', sp_widget_order: 'widget layout',
+    sp_dither: 'dither', sp_led: 'led', sp_custom_widgets: 'widgets',
+  };
+  const STORE = 'sp_undo_stack', MAX = 40, GROUP_MS = 700;
+  const btn = document.getElementById('undoBtn');
+  let stack = [];
+  try { stack = JSON.parse(sessionStorage.getItem(STORE) || '[]') || []; } catch (e) { stack = []; }
+  let open = null, openTimer = null, suppress = 0;
+  const readyAt = Date.now() + 3000; // ignore writes made while the page boots
+
+  const proto = Storage.prototype;
+  const _set = proto.setItem, _rem = proto.removeItem;
+
+  function persist() {
+    for (let i = 0; i < 5; i++) {
+      try { _set.call(sessionStorage, STORE, JSON.stringify(stack)); return; }
+      catch (e) { if (stack.length > 1) stack.shift(); else return; }
+    }
+  }
+  function record(key, newVal) {
+    if (suppress || Date.now() < readyAt || !(key in TRACK)) return;
+    const prev = localStorage.getItem(key);
+    if (prev === newVal) return;
+    if (!open) {
+      open = { t: Date.now(), prev: {} };
+      stack.push(open);
+      if (stack.length > MAX) stack.shift();
+    }
+    if (!(key in open.prev)) open.prev[key] = prev;
+    clearTimeout(openTimer);
+    openTimer = setTimeout(() => { open = null; }, GROUP_MS);
+    persist(); refresh();
+  }
+  proto.setItem = function (key, val) {
+    if (this === localStorage) { try { record(String(key), String(val)); } catch (e) {} }
+    return _set.call(this, key, val);
+  };
+  proto.removeItem = function (key) {
+    if (this === localStorage) { try { record(String(key), null); } catch (e) {} }
+    return _rem.call(this, key);
+  };
+
+  // cloud pulls are not user actions — never record them
+  const _apply = fbApplyData;
+  fbApplyData = function () { suppress++; try { return _apply.apply(this, arguments); } finally { suppress--; } };
+
+  const LIVE = ['sp_bookmarks', 'sp_bm_rows', 'sp_osint', 'sp_todos', 'sp_feeds', 'sp_socials', 'sp_quick', 'sp_greet', 'sp_widget_order'];
+  const read = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+
+  // redraw what changed without a reload when possible; returns false if a reload is needed
+  function rerender(keys) {
+    if (!keys.every(k => LIVE.includes(k))) return false;
+    const d = {};
+    if (keys.includes('sp_bm_rows')) d.bmRows = read('sp_bm_rows') || {};
+    if (keys.includes('sp_bookmarks')) { d.bookmarks = read('sp_bookmarks'); if (!d.bookmarks || !Object.keys(d.bookmarks).length) return false; }
+    if (keys.includes('sp_osint')) { d.osint = read('sp_osint'); if (!d.osint || !Object.keys(d.osint).length || localStorage.getItem('sp_osint_synced_once') !== '1') return false; }
+    if (keys.includes('sp_todos')) { d.todos = read('sp_todos'); if (!Array.isArray(d.todos)) return false; }
+    if (keys.includes('sp_feeds')) { d.feeds = read('sp_feeds'); if (!Array.isArray(d.feeds) || !d.feeds.length) return false; }
+    if (keys.includes('sp_socials')) { d.socials = read('sp_socials'); if (!Array.isArray(d.socials)) return false; }
+    if (keys.includes('sp_quick')) { d.quick = read('sp_quick'); if (!Array.isArray(d.quick)) return false; }
+    if (keys.includes('sp_greet')) { d.greet = read('sp_greet'); if (!d.greet || !d.greet.phrase) return false; }
+    if (keys.includes('sp_widget_order')) { d.widgetOrder = read('sp_widget_order'); if (!d.widgetOrder) return false; }
+    fbApplyData(d);
+    try {
+      if (d.bookmarks || d.bmRows) {
+        if (!bookmarks[activeCategory]) activeCategory = Object.keys(bookmarks)[0];
+        buildCategoryTabs(); renderBookmarks();
+      }
+    } catch (e) {}
+    return true;
+  }
+
+  let flashTimer = null;
+  function flash(msg) {
+    btn.textContent = msg;
+    btn.classList.add('flash');
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => { btn.classList.remove('flash'); refresh(); }, 1600);
+  }
+
+  function undo() {
+    clearTimeout(openTimer); open = null;
+    const step = stack.pop();
+    if (!step) { flash('nothing to undo'); return; }
+    persist();
+    const keys = Object.keys(step.prev);
+    suppress++;
+    try { keys.forEach(k => step.prev[k] === null ? _rem.call(localStorage, k) : _set.call(localStorage, k, step.prev[k])); }
+    finally { suppress--; }
+    const what = [...new Set(keys.map(k => TRACK[k]))].join(' + ');
+    const live = rerender(keys);
+    let pushed = Promise.resolve();
+    try {
+      _set.call(localStorage, 'sp_last_updated', Date.now().toString());
+      if (typeof fbPush === 'function') pushed = Promise.resolve(fbPush()).catch(() => {});
+    } catch (e) {}
+    flash('undone: ' + what);
+    if (!live) {
+      // wallpaper / engines / font etc. are only fully re-applied on load
+      Promise.race([pushed, new Promise(r => setTimeout(r, 2500))]).then(() => location.reload());
+    }
+  }
+
+  // ── hotkey (default Ctrl+Z; ignored while typing so text boxes keep their own undo)
+  const HK_KEY = 'sp_undo_hotkey';
+  const HK_DEFAULT = { ctrl: true, alt: false, shift: false, meta: false, code: 'KeyZ' };
+  let hotkey;
+  try { hotkey = JSON.parse(localStorage.getItem(HK_KEY) || 'null') || { ...HK_DEFAULT }; } catch (e) { hotkey = { ...HK_DEFAULT }; }
+  let recording = false;
+  const codeLabel = c => /^Key[A-Z]$/.test(c) ? c.slice(3) : /^Digit\d$/.test(c) ? c.slice(5) : c;
+  const comboLabel = k => [k.ctrl && 'Ctrl', k.alt && 'Alt', k.shift && 'Shift', k.meta && 'Win', codeLabel(k.code)].filter(Boolean).join('+');
+  const isTyping = () => {
+    const a = document.activeElement;
+    return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable);
+  };
+
+  function refresh() {
+    if (recording || btn.classList.contains('flash')) return;
+    btn.textContent = '↶ undo';
+    btn.classList.toggle('empty', !stack.length);
+    const last = stack[stack.length - 1];
+    btn.title = (last ? 'undo: ' + [...new Set(Object.keys(last.prev).map(k => TRACK[k]))].join(' + ') : 'nothing to undo')
+      + ' (' + comboLabel(hotkey) + ') · right-click to change hotkey';
+  }
+
+  function startRecording() {
+    recording = true;
+    btn.classList.add('recording');
+    btn.textContent = 'press keys… (esc cancel)';
+  }
+  function stopRecording(msg) {
+    recording = false;
+    btn.classList.remove('recording');
+    if (msg) flash(msg); else refresh();
+  }
+
+  document.addEventListener('keydown', e => {
+    if (recording) {
+      if (['Control', 'Alt', 'Shift', 'Meta', 'OS'].includes(e.key)) return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === 'Escape') { stopRecording('cancelled'); return; }
+      hotkey = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, code: e.code };
+      try { _set.call(localStorage, HK_KEY, JSON.stringify(hotkey)); } catch (err) {}
+      stopRecording('hotkey: ' + comboLabel(hotkey));
+      return;
+    }
+    if (e.code !== hotkey.code || e.ctrlKey !== !!hotkey.ctrl || e.altKey !== !!hotkey.alt
+        || e.shiftKey !== !!hotkey.shift || e.metaKey !== !!hotkey.meta) return;
+    if (isTyping()) return;
+    e.preventDefault(); e.stopPropagation();
+    undo();
+  }, true);
+
+  // right-click → change / reset hotkey
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu';
+  menu.id = 'undoCtxMenu';
+  menu.innerHTML = `
+    <div class="ctx-item" id="undoCtxChange">⌨ &nbsp;change hotkey</div>
+    <div class="ctx-item" id="undoCtxReset">↺ &nbsp;reset to Ctrl+Z</div>`;
+  document.body.appendChild(menu);
+  btn.addEventListener('click', () => { if (!recording) undo(); });
+  btn.addEventListener('contextmenu', e => {
+    e.preventDefault(); e.stopPropagation();
+    menu.style.left = Math.min(e.clientX, window.innerWidth - 170) + 'px';
+    menu.style.top = Math.max(8, Math.min(e.clientY - 70, window.innerHeight - 80)) + 'px';
+    menu.classList.add('visible');
+  });
+  menu.querySelector('#undoCtxChange').addEventListener('click', () => { menu.classList.remove('visible'); startRecording(); });
+  menu.querySelector('#undoCtxReset').addEventListener('click', () => {
+    menu.classList.remove('visible');
+    hotkey = { ...HK_DEFAULT };
+    try { _set.call(localStorage, HK_KEY, JSON.stringify(hotkey)); } catch (e) {}
+    flash('hotkey: Ctrl+Z');
+  });
+  document.addEventListener('click', e => { if (!e.target.closest('#undoCtxMenu')) menu.classList.remove('visible'); });
+
+  refresh();
+  return { undo, size: () => stack.length };
+})();
 
 buildCategoryTabs();
 renderBookmarks();
@@ -7517,7 +7722,11 @@ function posCtx(x, y) {
 document.addEventListener('click', () => ctxMenu.classList.remove('visible'));
 
 document.getElementById('ctxAdd').addEventListener('click', () => { openModal(undefined, undefined, bmCtxRow); });
-document.getElementById('ctxBulkAdd').addEventListener('click', () => { openBulkModal('bookmarks'); });
+document.getElementById('ctxBulkAdd').addEventListener('click', () => {
+  openBulkModal('bookmarks');
+  bulkRow = bmCtxRow; // pasted sites land in the row that was right-clicked
+  if (bulkRow) document.getElementById('bulkModalTitle').textContent = 'add bookmarks → ' + bulkRow;
+});
 document.getElementById('ctxEdit').addEventListener('click', () => {
   if (!ctxTarget) return;
   if (ctxTarget.type === 'bm') {
@@ -7721,6 +7930,7 @@ document.addEventListener('keydown', e => {
 //  Shared between the bookmarks widget and the OSINT widget.
 // ══════════════════════════════
 let bulkTarget = 'bookmarks';
+let bulkRow = null; // bookmark row the bulk add targets (null = top row)
 
 function bulkCategoryData() {
   return bulkTarget === 'osint' ? osintData : bookmarks;
@@ -7749,6 +7959,7 @@ function buildBulkCatOptions() {
 
 function openBulkModal(target) {
   bulkTarget = target;
+  bulkRow = null;
   document.getElementById('bulkModalTitle').textContent = target === 'osint' ? 'add osint tools' : 'add bookmarks';
   document.getElementById('bulkText').value = '';
   document.getElementById('bulkIconMode').value = 'auto';
@@ -7959,6 +8170,7 @@ document.getElementById('bulkSave').addEventListener('click', () => {
       NICK_MAP[nick] = engine;
     }
 
+    if (!isOsint && bulkRow && catSel === activeCategory && bmRowsFor(catSel).includes(bulkRow)) entry.row = bulkRow;
     data[catSel].push(entry);
     added++;
   });
@@ -15189,7 +15401,12 @@ window.addEventListener('storage', e => {
       const name = link.name.slice(0, t.maxName);
       let icon = guessEmoji(name, link.url, '');
       if (icon === '\u{1F517}') icon = t.fallbackIcon;
-      arr.push({ name, url: link.url, icon });
+      const entry = { name, url: link.url, icon };
+      if (t.key === 'bookmarks' && where.cat === activeCategory && e.target.closest && e.target.closest('#bookmarkGrid')) {
+        const r = bmRowAt(e.clientY);
+        if (r) entry.row = r;
+      }
+      arr.push(entry);
       t.save();
       t.setActive(where.cat);   // jump to the category so you can see it landed
       t.rerender();
