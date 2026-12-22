@@ -11569,16 +11569,19 @@ async function fetchWeather() {
 }
 
 // click behaviour: 1st click refreshes, a 2nd click within WX_ARM_MS opens
-// the National Weather Service page for the same coords (live conditions,
-// alerts, radar link). Goes through openResult() so it follows resultMode.
+// Windy's live radar map zoomed in on the same coords, with a pin on the spot
+// (rain/snow radar + live lightning strikes). Goes through openResult() so it
+// follows resultMode.
+// URL format: windy.com/?overlay,lat,lon,zoom,d:picker (lat/lon need a decimal).
 let _wxLastCoords = null;
 let _wxArmedUntil = 0;
 let _wxArmTimer = null;
 const WX_ARM_MS = 10000;
+const WX_MAP_ZOOM = 11;   // ~city-neighborhood level; raise to zoom in further
 
 function wxLiveUrl() {
   const { lat, lon } = _wxLastCoords || { lat: 29.7604, lon: -95.3698 };
-  return `https://forecast.weather.gov/MapClick.php?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`;
+  return `https://www.windy.com/?radar,${lat.toFixed(4)},${lon.toFixed(4)},${WX_MAP_ZOOM},d:picker`;
 }
 
 async function onWeatherClick() {
