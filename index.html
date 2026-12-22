@@ -2243,7 +2243,7 @@
         <div class="clock-time" id="clockTime">00:00</div>
         <div class="clock-seconds" id="clockSec">:00</div>
       </div>
-      <div id="weatherDisplay" style="display:flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer;" title="click to refresh">
+      <div id="weatherDisplay" style="display:flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer;" title="click to refresh · click twice for live weather">
         <span id="weatherSvgIcon"></span>
         <span id="weatherTemp" style="font-family:var(--mono);font-size:13px;color:var(--text);"></span>
         <span id="weatherDesc" style="font-family:var(--mono);font-size:11px;color:var(--text2);"></span>
@@ -11539,6 +11539,7 @@ async function fetchWeather() {
 
   try {
     const { lat, lon, source } = await resolveLocation();
+    _wxLastCoords = { lat, lon };
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weathercode,is_day&temperature_unit=fahrenheit&timezone=auto`;
     const r   = await fetch(url);
     const d   = await r.json();
@@ -11558,7 +11559,7 @@ async function fetchWeather() {
                    : source === 'ip'      ? 'city-level'
                    : source === 'cache'   ? 'cached'
                    : 'default location';
-    document.getElementById('weatherDisplay').title = desc + ' · ' + srcLabel + ' — click to refresh';
+    document.getElementById('weatherDisplay').title = desc + ' · ' + srcLabel + ' — click to refresh, click twice for live weather';
   } catch(e) {
     if (iconEl) iconEl.innerHTML = weatherSvg('wind', 'var(--text3)');
     if (tempEl) tempEl.textContent = '—';
@@ -11567,8 +11568,43 @@ async function fetchWeather() {
   }
 }
 
+// click behaviour: 1st click refreshes, a 2nd click within WX_ARM_MS opens
+// the National Weather Service page for the same coords (live conditions,
+// alerts, radar link). Goes through openResult() so it follows resultMode.
+let _wxLastCoords = null;
+let _wxArmedUntil = 0;
+let _wxArmTimer = null;
+const WX_ARM_MS = 10000;
+
+function wxLiveUrl() {
+  const { lat, lon } = _wxLastCoords || { lat: 29.7604, lon: -95.3698 };
+  return `https://forecast.weather.gov/MapClick.php?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`;
+}
+
+async function onWeatherClick() {
+  if (Date.now() < _wxArmedUntil) {
+    _wxArmedUntil = 0;
+    clearTimeout(_wxArmTimer);
+    const d = document.getElementById('weatherDesc');
+    if (d) d.textContent = d.textContent.replace(' · click again for live ↗', '');
+    openResult(wxLiveUrl());
+    return;
+  }
+  _wxArmedUntil = Date.now() + WX_ARM_MS;
+  await fetchWeather();
+  const descEl = document.getElementById('weatherDesc');
+  if (!descEl || Date.now() >= _wxArmedUntil) return;
+  const prev = descEl.textContent;
+  descEl.textContent = prev + ' · click again for live ↗';
+  clearTimeout(_wxArmTimer);
+  _wxArmTimer = setTimeout(() => {
+    _wxArmedUntil = 0;
+    if (descEl.textContent.endsWith('click again for live ↗')) descEl.textContent = prev;
+  }, Math.max(0, _wxArmedUntil - Date.now()));
+}
+
 const _wd = document.getElementById('weatherDisplay');
-if (_wd) _wd.addEventListener('click', fetchWeather);
+if (_wd) _wd.addEventListener('click', onWeatherClick);
 fetchWeather();
 setInterval(fetchWeather, 10 * 60 * 1000);
 
