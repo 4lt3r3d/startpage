@@ -11569,10 +11569,11 @@ async function fetchWeather() {
 }
 
 // click behaviour: 1st click refreshes, a 2nd click within WX_ARM_MS opens
-// Windy's live radar map zoomed in on the same coords, with a pin on the spot
-// (rain/snow radar + live lightning strikes). Goes through openResult() so it
-// follows resultMode.
-// URL format: windy.com/?overlay,lat,lon,zoom,d:picker (lat/lon need a decimal).
+// RainViewer's free live radar map zoomed in to street level on the same
+// coords, dark map, radar loop auto-playing (rain + snow). Goes through
+// openResult() so it follows resultMode.
+// URL: rainviewer.com/map.html?loc=lat,lon,zoom + display options
+// (layer=radar, sn=1 snow, sm=1 smooth, oAP=1 autoplay, o=opacity, c=colors).
 let _wxLastCoords = null;
 let _wxArmedUntil = 0;
 let _wxArmTimer = null;
@@ -11581,7 +11582,8 @@ const WX_MAP_ZOOM = 11;   // ~city-neighborhood level; raise to zoom in further
 
 function wxLiveUrl() {
   const { lat, lon } = _wxLastCoords || { lat: 29.7604, lon: -95.3698 };
-  return `https://www.windy.com/?radar,${lat.toFixed(4)},${lon.toFixed(4)},${WX_MAP_ZOOM},d:picker`;
+  return `https://www.rainviewer.com/map.html?loc=${lat.toFixed(4)},${lon.toFixed(4)},${WX_MAP_ZOOM}`
+       + `&oFa=0&oC=1&oU=0&oCS=1&oF=0&oAP=1&c=3&o=83&lm=1&layer=radar&sm=1&sn=1`;
 }
 
 async function onWeatherClick() {
