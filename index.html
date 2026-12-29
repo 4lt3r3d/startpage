@@ -321,13 +321,15 @@
   }
   .engine-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent3); }
   .engine-btn.kbd-focus { outline: 1px solid var(--accent); outline-offset: 2px; }
-  .engine-subrow {
-    display: none;
-    gap: 6px;
-    flex-wrap: wrap;
-    margin: -4px 0 10px 0;
-  }
-  .engine-subrow.open { display: flex; }
+  .engine-btn.in-path { border-color: var(--accent); color: var(--accent); }
+  .engine-subrow { display: none; margin: -4px 0 10px 0; }
+  .engine-subrow.open { display: block; }
+  /* one row per open category level, indented under its parent */
+  .engine-subrow-level { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding-left: calc(var(--lvl) * 14px); }
+  .engine-subrow-level + .engine-subrow-level { margin-top: 6px; }
+  .cat-search-blocked { margin-top: 10px; font-size: 10px; color: var(--text2); line-height: 1.9; }
+  .cat-search-blocked[hidden] { display: none; }
+  .cat-search-blocked a { color: var(--accent); margin-right: 12px; }
   .ai-caret {
     display: inline-block;
     width: 0;
@@ -902,6 +904,14 @@
   }
   .cat-tab:hover { border-color: var(--border2); color: var(--text); }
   .cat-tab.active { background: var(--accent3); border-color: var(--accent); color: var(--accent); }
+  .cat-tab.in-path { border-color: var(--accent); color: var(--accent); }
+  /* nested category levels: one tab row per level, under the selected parent */
+  .cat-level { display: flex; gap: 4px; flex-wrap: wrap; flex-basis: 100%; align-items: center; }
+  .cat-level.sub { padding-left: calc(var(--lvl) * 14px); }
+  .cat-level.sub::before { content: '\2514'; color: var(--accent); font-size: 10px; margin-right: 2px; }
+  /* the dotted "+" square ending every row, in search engines and bookmarks alike */
+  .engine-btn.add-square, .cat-tab.add-square { width: 25px; padding-left: 0; padding-right: 0; text-align: center; align-self: stretch; color: var(--text3); border-style: dashed; }
+  .engine-btn.add-square:hover, .cat-tab.add-square:hover { color: var(--accent); border-color: var(--accent); }
   .cat-tab.family-osint {
     border-color: var(--border);
     color: var(--text2);
@@ -2307,6 +2317,7 @@
     <div class="search-hint">
       <kbd>Enter</kbd> search &nbsp;·&nbsp; <kbd>Tab</kbd> cycle engines &nbsp;·&nbsp; <kbd>/</kbd> focus search &nbsp;·&nbsp; <kbd>Esc</kbd> clear &nbsp;·&nbsp; <kbd>spell</kbd> spellcheck &nbsp;·&nbsp; <kbd>define</kbd> dictionary
     </div>
+    <div class="cat-search-blocked" id="catSearchBlocked" hidden></div>
     <!-- inline spell/define result -->
     <div id="inlineResult" style="display:none;margin-top:10px;border-top:1px solid var(--border);padding-top:10px;"></div>
   </div>
@@ -2871,6 +2882,7 @@
 <div class="ctx-menu" id="ctxMenu">
   <div class="ctx-item" id="ctxAdd">＋ &nbsp;add bookmark</div>
   <div class="ctx-item" id="ctxBulkAdd">☰ &nbsp;add bookmarks</div>
+  <div class="ctx-item" id="ctxAddCat">▸ &nbsp;add category here</div>
   <div class="ctx-item" id="ctxAddRow">═ &nbsp;add new row</div>
   <div class="ctx-sep"></div>
   <div class="ctx-item" id="ctxEdit" style="display:none">✎ &nbsp;edit</div>
@@ -2901,6 +2913,17 @@
 <div class="modal-overlay" id="modalOverlay">
   <div class="modal">
     <h3 id="modalTitle">add bookmark</h3>
+    <select id="bmTypeSelect" class="modal-type-select" style="display:none;">
+      <option value="bookmark">add bookmark</option>
+      <option value="category">add category</option>
+    </select>
+    <div id="bmNewCatFields" style="display:none;">
+      <label>NAME</label>
+      <input type="text" id="bmNewCatName" placeholder="e.g. local" maxlength="30" autocomplete="off">
+      <label>INSIDE</label>
+      <select id="bmNewCatParent"></select>
+    </div>
+    <div id="bmFields">
     <label>NAME</label>
     <input type="text" id="bmName" placeholder="GitHub" maxlength="30">
     <label>URL</label>
@@ -2911,6 +2934,7 @@
     <input type="text" id="bmNick" placeholder="gh" maxlength="20" style="font-family:var(--mono);">
     <label>CATEGORY</label>
     <select id="bmCat"></select>
+    </div>
     <div class="modal-btns">
       <button class="modal-btn" id="modalCancel">cancel</button>
       <button class="modal-btn primary" id="modalSave">save</button>
@@ -3443,15 +3467,39 @@ const ENGINES = [
   { id:'web',    nick:'web',    name:'Weboasis',     url:'https://weboas.is', direct:true },
 ];
 
+// ids must be unique: a repeated one (e.g. two "wiki") made the saved bar order
+// pick the wrong entry and drop the visible button on reload. First one keeps the id.
+{
+  const ids = new Set();
+  ENGINES.forEach(e => { if (ids.has(e.id)) e.id += '_dup_' + e.nick; ids.add(e.id); });
+}
+
 let activeEngine = 0;
 
 // ── categories (search-bar quick bar): clicking a category tab (e.g. "ai")
 // reveals a second row of quick buttons grouped under it, instead of
 // cluttering the main row with one button per site. Any number of categories
-// can exist — see buildSubrow()/moveEngineIntoCategory()/createCategoryEngine(). ──
+// can exist — see buildSubrow()/moveEngine()/createCategoryEngine(). ──
 let openCategoryId = null;      // id of the category whose sub-row is currently shown, or null
 let activeCategoryId = null;    // id of a category that's the active search target with no site chosen under it yet
 let activeSubEngineId = null;   // id of the specific sub-engine that's the active search target, or null
+
+// categories nest to any depth: a category is an ENGINES entry whose .parent is
+// the id of the category it sits in (none = main row). openCategoryId is the
+// DEEPEST open one; the rows shown are the steps of its path.
+function catPath(id) {
+  const path = [];
+  for (let c = ENGINES.find(e => e.id === id); c && !path.includes(c); c = ENGINES.find(e => e.id === c.parent)) path.unshift(c);
+  return path;
+}
+const catPathIds = id => catPath(id).map(e => e.id);
+const catPathLabel = id => catPath(id).map(e => e.name.toLowerCase()).join(' › ');
+// every site in a category, including those in categories nested inside it
+function catSites(id, seen = new Set()) {
+  if (seen.has(id)) return [];
+  seen.add(id);
+  return ENGINES.filter(e => e.parent === id).flatMap(e => e.category ? catSites(e.id, seen) : [e]);
+}
 
 // visible engines for buttons (top-level only — sub-category engines are excluded)
 const VISIBLE_ENGINES = ENGINES.filter(e => e.show && !e.parent);
@@ -3557,7 +3605,7 @@ function openEngineEditModal(engine, isVisible, onSave, onDelete, onSaveCategory
     return url + '%s';
   }
 
-  const displayUrl = engine ? toDisplayUrl(engine.url) : '';
+  const displayUrl = engine ? (engine.direct ? engine.url : toDisplayUrl(engine.url)) : '';
   // only a fresh "+" add (never an edit) offers the engine/category choice,
   // and only when the caller actually supplied somewhere to send a category
   const showTypePicker = !engine && typeof onSaveCategory === 'function';
@@ -3700,7 +3748,8 @@ function showEngineCtx(e, engine, isVisible, idx) {
       const i = ENGINES.findIndex(en => en.id === engine.id);
       if (i > -1) {
         delete NICK_MAP[ENGINES[i].nick.toLowerCase()];
-        ENGINES[i] = { ...ENGINES[i], ...updated };
+        ENGINES[i] = { ...ENGINES[i], ...updated, _edited: true };
+        if (engine.direct) ENGINES[i].direct = !updated.url.includes('%s') && !updated.url.includes('?q=');
         NICK_MAP[updated.nick.toLowerCase()] = ENGINES[i];
       }
       rebuildVisibleEngines();
@@ -3726,16 +3775,17 @@ function showEngineCtx(e, engine, isVisible, idx) {
   setTimeout(() => document.addEventListener('click', () => { if (engineCtxMenu) engineCtxMenu.remove(); }, { once: true }), 10);
 }
 
-// create a new top-level category button (e.g. from the "add category" option
-// in the "+" modal). Categories never nest — this always lands in the main row.
-function createCategoryEngine(name) {
+// create a category from the "add category" option in a "+" modal: in the main
+// row, or inside another category when parentId is given
+function createCategoryEngine(name, parentId) {
   name = (name || '').trim();
   if (!name) return null;
   const id = 'cat_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) + '_' + Date.now().toString(36);
   const cat = { id, name, category: true, show: true, nick: '', _custom: true };
-  ENGINES.unshift(cat);
+  if (parentId) { cat.parent = parentId; ENGINES.push(cat); }
+  else ENGINES.unshift(cat);
   rebuildVisibleEngines();
-  buildEngines();
+  selectCategory(cat.id); // open it so sites / categories can be added right away
   saveEngines();
   return cat;
 }
@@ -3764,17 +3814,17 @@ function showCategoryCtx(e, category) {
 
   categoryCtxMenu.querySelector('#catCtxDel').addEventListener('click', () => {
     categoryCtxMenu.remove();
-    if (!confirm('delete category "' + category.name + '"? Sites inside it move back to the main row — they will NOT be deleted.')) return;
-    // ungroup its sites back to the main row instead of deleting them —
+    if (!confirm('delete category "' + category.name + '"? Everything inside it moves up to ' + (category.parent ? 'the category above' : 'the main row') + ' — it will NOT be deleted.')) return;
+    // move its contents up a level instead of deleting them — for the main row,
     // set parent to null (rather than removing the key) so this survives a
     // reload: applyEngineCustomizations() merges saved fields onto the
     // hardcoded baseline with Object.assign, which can overwrite a field but
     // can't unset one that's missing from the saved diff.
-    ENGINES.forEach(en => { if (en.parent === category.id) { en.parent = null; en._edited = true; } });
+    ENGINES.forEach(en => { if (en.parent === category.id) { en.parent = category.parent || null; if (!en.parent) en.show = true; en._edited = true; } });
     markEngineDeleted(category);
     const i = ENGINES.findIndex(en => en.id === category.id);
     if (i > -1) ENGINES.splice(i, 1);
-    if (openCategoryId === category.id) openCategoryId = null;
+    if (openCategoryId === category.id) openCategoryId = category.parent || null;
     if (activeCategoryId === category.id) activeCategoryId = null;
     rebuildVisibleEngines();
     if (activeEngine >= VISIBLE_ENGINES.length) activeEngine = 0;
@@ -3838,230 +3888,164 @@ function saveEngines() {
 }
 
 // ── engine drag state ──
-let engineDragSrc = null;
-let engineDragSrcScope = null; // 'main' | 'sub' — which row the drag started in
+let engineDragSrc = null; // id of the button being dragged
+
+// drag/drop, click and "+" behaviour shared by the main row and every category row
+function wireEngineDrag(btn, e) {
+  if (bmLocked) return;
+  btn.draggable = true;
+  btn.style.cursor = 'pointer';
+  btn.addEventListener('mousedown', () => { btn.style.cursor = 'grabbing'; });
+  btn.addEventListener('mouseup', () => { btn.style.cursor = 'pointer'; });
+  btn.addEventListener('dragstart', ev => {
+    engineDragSrc = e.id;
+    btn.classList.add('dragging');
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData('text/plain', e.id);
+  });
+  btn.addEventListener('dragend', () => { btn.classList.remove('dragging'); engineDragSrc = null; });
+  btn.addEventListener('dragover', ev => {
+    ev.preventDefault();
+    // dragging a main-row site over a main-row category reveals its row so it can be dropped in below
+    const src = ENGINES.find(en => en.id === engineDragSrc);
+    if (e.category && !e.parent && src && !src.parent && !src.category) setOpenCategory(e.id);
+    btn.style.outline = '1px dashed var(--accent)';
+  });
+  btn.addEventListener('dragleave', () => { btn.style.outline = ''; });
+  btn.addEventListener('drop', ev => {
+    ev.preventDefault();
+    btn.style.outline = '';
+    const src = engineDragSrc;
+    engineDragSrc = null;
+    if (!src || src === e.id) return;
+    if (e.category) moveEngine(src, e.id);       // onto a category → goes inside it
+    else moveEngine(src, e.parent || null, e.id); // onto a site → takes its spot
+  });
+}
+
+function wireCategoryBtn(btn, e) {
+  btn.classList.add('category-btn');
+  btn.dataset.catId = e.id;
+  btn.innerHTML = escHtml(e.name) + ' <span class="ai-caret' + (catPathIds(openCategoryId).includes(e.id) ? ' open' : '') + '"></span>';
+  btn.title = e.name + ' — click to expand; searches everything inside it';
+  btn.addEventListener('click', () => {
+    // clicking the selected, open category closes it
+    if (openCategoryId === e.id && activeCategoryId === e.id) { setOpenCategory(e.parent || null); return; }
+    exitSubrow();
+    selectCategory(e.id);
+  });
+  btn.addEventListener('contextmenu', ev => showCategoryCtx(ev, e));
+}
+
+function engineAddBtn(parentId) {
+  const addBtn = document.createElement('button');
+  addBtn.className = 'engine-btn add-square';
+  addBtn.textContent = '+';
+  addBtn.title = 'add engine or category' + (parentId ? ' inside ' + catPathLabel(parentId) : '');
+  addBtn.addEventListener('click', () => {
+    openEngineEditModal(null, true, (newEng) => {
+      const id = 'custom_' + Date.now();
+      const engine = { id, show: true, _custom: true, direct: !newEng.url.includes('%s') && !newEng.url.includes('?q='), ...newEng };
+      if (parentId) engine.parent = parentId;
+      ENGINES.unshift(engine);
+      NICK_MAP[newEng.nick.toLowerCase()] = engine;
+      rebuildVisibleEngines();
+      buildEngines();
+      saveEngines();
+    }, () => {}, (newCat) => createCategoryEngine(newCat.name, parentId));
+  });
+  return addBtn;
+}
 
 function buildEngines() {
+  // drop selections whose engine no longer exists (deleted here or by a sync)
+  const exists = id => ENGINES.some(e => e.id === id);
+  if (openCategoryId && !exists(openCategoryId)) openCategoryId = null;
+  if (activeCategoryId && !exists(activeCategoryId)) activeCategoryId = null;
+  if (activeSubEngineId && !exists(activeSubEngineId)) activeSubEngineId = null;
+
   const el = document.getElementById('engineList');
   el.innerHTML = '';
+  const selected = activeCategoryId || activeSubEngineId;
+  const selPath = catPathIds(selected);
   VISIBLE_ENGINES.forEach((e, i) => {
-    const isCategory = !!e.category;
     const btn = document.createElement('button');
-    btn.className = 'engine-btn' + (isCategory ? ' category-btn' : '')
-      + (!activeCategoryId && activeSubEngineId === null && i === activeEngine ? ' active' : '')
-      + (isCategory && activeCategoryId === e.id ? ' active' : '');
-    if (isCategory) {
-      btn.dataset.catId = e.id;
-      btn.innerHTML = escHtml(e.name) + ' <span class="ai-caret' + (openCategoryId === e.id ? ' open' : '') + '"></span>';
-    } else {
-      btn.textContent = e.name;
-    }
-    btn.title = isCategory ? (e.name + ' — click to expand') : 'nick: ' + e.nick;
+    btn.className = 'engine-btn'
+      + ((selected ? selected === e.id : i === activeEngine) ? ' active' : selPath.includes(e.id) ? ' in-path' : '');
     btn.dataset.idx = i;
-
-    if (isCategory) {
-      btn.addEventListener('click', () => {
-        if (openCategoryId === e.id) { setOpenCategory(null); return; }
-        setEngine(i);
-      });
-      btn.addEventListener('contextmenu', ev => showCategoryCtx(ev, e));
-    } else {
+    if (e.category) wireCategoryBtn(btn, e);
+    else {
+      btn.textContent = e.name;
+      btn.title = 'nick: ' + e.nick;
       btn.addEventListener('click', () => setEngine(i));
       btn.addEventListener('contextmenu', ev => showEngineCtx(ev, e, true, i));
     }
-
-    // drag to reorder (only when unlocked)
-    if (!bmLocked) {
-      btn.draggable = true;
-      btn.style.cursor = 'pointer';
-      btn.addEventListener('mousedown', () => { btn.style.cursor = 'grabbing'; });
-      btn.addEventListener('mouseup', () => { btn.style.cursor = 'pointer'; });
-      btn.addEventListener('dragstart', ev => {
-        engineDragSrc = i;
-        engineDragSrcScope = 'main';
-        btn.classList.add('dragging');
-        ev.dataTransfer.effectAllowed = 'move';
-        ev.dataTransfer.setData('text/plain', String(i));
-      });
-      btn.addEventListener('dragend', () => {
-        btn.classList.remove('dragging');
-        engineDragSrc = null;
-        engineDragSrcScope = null;
-      });
-      btn.addEventListener('dragover', ev => {
-        ev.preventDefault();
-        // dragging a normal button over any category tab reveals its sub-row so it can be dropped in below
-        if (isCategory && engineDragSrcScope === 'main' && engineDragSrc !== null
-          && VISIBLE_ENGINES[engineDragSrc] && !VISIBLE_ENGINES[engineDragSrc].category) {
-          setOpenCategory(e.id);
-        }
-        btn.style.outline = '1px dashed var(--accent)';
-      });
-      btn.addEventListener('dragleave', () => { btn.style.outline = ''; });
-      btn.addEventListener('drop', ev => {
-        ev.preventDefault();
-        btn.style.outline = '';
-        if (engineDragSrc === null || engineDragSrcScope !== 'main') return;
-        if (isCategory) {
-          moveEngineIntoCategory(engineDragSrc, e.id);
-          return;
-        }
-        if (engineDragSrc === i) return;
-        const moved = VISIBLE_ENGINES.splice(engineDragSrc, 1)[0];
-        VISIBLE_ENGINES.splice(i, 0, moved);
-        // mirror order in main ENGINES array
-        const visIds = new Set(VISIBLE_ENGINES.map(e => e.id));
-        const nonVis = ENGINES.filter(e => !visIds.has(e.id));
-        ENGINES.length = 0;
-        VISIBLE_ENGINES.forEach(e => ENGINES.push(e));
-        nonVis.forEach(e => ENGINES.push(e));
-        buildEngines();
-        if (activeEngine >= VISIBLE_ENGINES.length) activeEngine = 0;
-        setEngine(activeEngine);
-        saveEngines(); // persist the new order (previously this drop handler never saved at all)
-      });
-    }
+    wireEngineDrag(btn, e);
     el.appendChild(btn);
   });
-
-  // add "+" button to add a new visible engine (or a new category) when unlocked
-  if (!bmLocked) {
-    const addBtn = document.createElement('button');
-    addBtn.className = 'engine-btn';
-    addBtn.textContent = '+';
-    addBtn.title = 'add engine or category';
-    addBtn.style.color = 'var(--text3)';
-    addBtn.addEventListener('click', () => {
-      openEngineEditModal(null, true, (newEng) => {
-        const id = 'custom_' + Date.now();
-        const engine = { id, show: true, _custom: true, direct: !newEng.url.includes('%s') && !newEng.url.includes('?q='), ...newEng };
-        ENGINES.unshift(engine);
-        NICK_MAP[newEng.nick.toLowerCase()] = engine;
-        rebuildVisibleEngines();
-        buildEngines();
-        saveEngines();
-      }, () => {}, (newCat) => createCategoryEngine(newCat.name));
-    });
-    el.appendChild(addBtn);
-  }
+  if (!bmLocked) el.appendChild(engineAddBtn(null));
 
   buildSubrow();
+  refreshCategoryPlaceholder();
 }
 
-// ── sub-row: the second row of quick buttons revealed under whichever category tab is open ──
+// ── sub-rows: one row of buttons for each open category, top level first ──
 function buildSubrow() {
   const wrap = document.getElementById('aiSubrow');
   if (!wrap) return;
   wrap.innerHTML = '';
   wrap.classList.toggle('open', !!openCategoryId);
   if (!openCategoryId) return;
-  const catId = openCategoryId;
-  const subs = ENGINES.filter(e => e.parent === catId);
+  const selected = activeCategoryId || activeSubEngineId;
+  const selPath = catPathIds(selected);
 
-  subs.forEach((e, i) => {
-    const btn = document.createElement('button');
-    btn.className = 'engine-btn sub-engine-btn' + (activeSubEngineId === e.id ? ' active' : '');
-    btn.textContent = e.name;
-    btn.title = 'nick: ' + (e.nick || '—');
-    btn.dataset.id = e.id;
-    btn.addEventListener('click', () => setSubEngine(e.id));
-    btn.addEventListener('contextmenu', ev => showEngineCtx(ev, e, true, i));
-
-    if (!bmLocked) {
-      btn.draggable = true;
-      btn.style.cursor = 'pointer';
-      btn.addEventListener('mousedown', () => { btn.style.cursor = 'grabbing'; });
-      btn.addEventListener('mouseup', () => { btn.style.cursor = 'pointer'; });
-      btn.addEventListener('dragstart', ev => {
-        engineDragSrc = i;
-        engineDragSrcScope = 'sub';
-        btn.classList.add('dragging');
-        ev.dataTransfer.effectAllowed = 'move';
-        ev.dataTransfer.setData('text/plain', String(i));
-      });
-      btn.addEventListener('dragend', () => {
-        btn.classList.remove('dragging');
-        engineDragSrc = null;
-        engineDragSrcScope = null;
-      });
-      btn.addEventListener('dragover', ev => {
-        ev.preventDefault();
-        btn.style.outline = '1px dashed var(--accent)';
-      });
-      btn.addEventListener('dragleave', () => { btn.style.outline = ''; });
-      btn.addEventListener('drop', ev => {
-        ev.preventDefault();
-        btn.style.outline = '';
-        if (engineDragSrc === null) return;
-        // a main-row button dropped straight onto a specific site — insert it at this spot
-        if (engineDragSrcScope === 'main') {
-          moveEngineIntoCategory(engineDragSrc, catId, i);
-          return;
-        }
-        if (engineDragSrcScope !== 'sub' || engineDragSrc === i) return;
-        const cur = ENGINES.filter(en => en.parent === catId);
-        const moved = cur.splice(engineDragSrc, 1)[0];
-        cur.splice(i, 0, moved);
-        // mirror the new sub-row order into the main ENGINES array
-        for (let k = ENGINES.length - 1; k >= 0; k--) { if (ENGINES[k].parent === catId) ENGINES.splice(k, 1); }
-        const catIdx = ENGINES.findIndex(en => en.id === catId);
-        ENGINES.splice(catIdx > -1 ? catIdx + 1 : ENGINES.length, 0, ...cur);
-        buildEngines();
-        saveEngines();
-      });
-    }
-    wrap.appendChild(btn);
-  });
-
-  // "+" — add a new site straight into this category (plain "add engine" only —
-  // the add-engine/add-category picker lives on the main row's "+" button only)
-  if (!bmLocked) {
-    const addBtn = document.createElement('button');
-    addBtn.className = 'engine-btn';
-    addBtn.textContent = '+';
-    addBtn.title = 'add engine';
-    addBtn.style.color = 'var(--text3)';
-    addBtn.addEventListener('click', () => {
-      openEngineEditModal(null, true, (newEng) => {
-        const id = 'custom_' + Date.now();
-        const engine = { id, show: true, _custom: true, direct: !newEng.url.includes('%s') && !newEng.url.includes('?q='), parent: catId, ...newEng };
-        ENGINES.unshift(engine);
-        NICK_MAP[newEng.nick.toLowerCase()] = engine;
-        rebuildVisibleEngines();
-        buildEngines();
-        saveEngines();
-      }, () => {});
+  catPath(openCategoryId).forEach((cat, lvl) => {
+    const row = document.createElement('div');
+    row.className = 'engine-subrow-level';
+    row.style.setProperty('--lvl', lvl);
+    ENGINES.filter(e => e.parent === cat.id).forEach((e, i) => {
+      const btn = document.createElement('button');
+      btn.className = 'engine-btn sub-engine-btn' + (selected === e.id ? ' active' : selPath.includes(e.id) ? ' in-path' : '');
+      btn.dataset.id = e.id;
+      if (e.category) wireCategoryBtn(btn, e);
+      else {
+        btn.textContent = e.name;
+        btn.title = 'nick: ' + (e.nick || '—');
+        btn.addEventListener('click', () => { exitSubrow(); setSubEngine(e.id); });
+        btn.addEventListener('contextmenu', ev => showEngineCtx(ev, e, true, i));
+      }
+      wireEngineDrag(btn, e);
+      row.appendChild(btn);
     });
-    wrap.appendChild(addBtn);
-  }
+    if (!bmLocked) row.appendChild(engineAddBtn(cat.id));
+    wrap.appendChild(row);
+  });
 }
 
-// move a main-row engine into a category — drag-drop onto the category's tab
-// (subInsertIdx omitted, appends) or onto a specific site already inside it (inserts there).
-function moveEngineIntoCategory(mainIdx, catId, subInsertIdx) {
-  const moved = VISIBLE_ENGINES[mainIdx];
-  if (!moved || moved.category) return;
+// move a site or category into a category (parentId) or the main row (null).
+// targetId = button it was dropped on; omitted = end of that row.
+function moveEngine(id, parentId, targetId) {
+  const moved = ENGINES.find(e => e.id === id);
+  if (!moved) return;
+  if (parentId && catPathIds(parentId).includes(id)) return; // not into itself
+  const activeId = VISIBLE_ENGINES[activeEngine] && VISIBLE_ENGINES[activeEngine].id;
+  const from = ENGINES.indexOf(moved);
+  const to = targetId ? ENGINES.findIndex(e => e.id === targetId) : -1;
+  // reordering rightwards within a row lands after the target, otherwise before it
+  const after = (moved.parent || null) === (parentId || null) && from < to;
 
-  let subs = ENGINES.filter(e => e.parent === catId);
-  const idx = ENGINES.findIndex(e => e.id === moved.id);
-  if (idx > -1) ENGINES.splice(idx, 1);
-
-  moved.parent = catId;
-  moved._edited = true; // so the move survives a reload — see applyEngineCustomizations()
-
-  if (subInsertIdx === undefined || subInsertIdx === null || subInsertIdx > subs.length) {
-    subs.push(moved);
-  } else {
-    subs.splice(subInsertIdx, 0, moved);
+  ENGINES.splice(from, 1);
+  if ((moved.parent || null) !== (parentId || null)) {
+    moved.parent = parentId || null;
+    moved._edited = true; // so the move survives a reload — see applyEngineCustomizations()
+    if (!parentId) moved.show = true;
   }
-
-  for (let k = ENGINES.length - 1; k >= 0; k--) { if (ENGINES[k].parent === catId) ENGINES.splice(k, 1); }
-  const catIdx = ENGINES.findIndex(e => e.id === catId);
-  ENGINES.splice(catIdx > -1 ? catIdx + 1 : ENGINES.length, 0, ...subs);
+  if (to < 0) ENGINES.push(moved);
+  else ENGINES.splice(ENGINES.findIndex(e => e.id === targetId) + (after ? 1 : 0), 0, moved);
 
   rebuildVisibleEngines();
-  if (activeEngine >= VISIBLE_ENGINES.length) activeEngine = 0;
-  openCategoryId = catId; // keep the row open so the drop is visible — buildEngines() below re-renders it
+  activeEngine = Math.max(0, VISIBLE_ENGINES.findIndex(e => e.id === activeId));
+  if (parentId) openCategoryId = parentId; // keep the row open so the drop is visible
   buildEngines();
   saveEngines();
 }
@@ -4070,24 +4054,45 @@ function setOpenCategory(catId) {
   const next = catId || null;
   if (next === openCategoryId) return; // already in that state — skip the rebuild (dragover fires repeatedly)
   openCategoryId = next;
+  const open = catPathIds(openCategoryId);
   document.querySelectorAll('#engineList .category-btn').forEach(btn => {
     const caret = btn.querySelector('.ai-caret');
-    if (caret) caret.classList.toggle('open', btn.dataset.catId === openCategoryId);
+    if (caret) caret.classList.toggle('open', open.includes(btn.dataset.catId));
   });
   buildSubrow();
   if (!openCategoryId) hideAiMessage();
 }
 
+// make a category (any depth) the search target and open its row
+function selectCategory(id) {
+  const path = catPath(id);
+  if (!path.length) return;
+  activeEngine = Math.max(0, VISIBLE_ENGINES.findIndex(e => e.id === path[0].id));
+  activeSubEngineId = null;
+  activeCategoryId = id;
+  openCategoryId = id;
+  buildEngines();
+  hideAiMessage();
+}
+
+function refreshCategoryPlaceholder() {
+  if (!activeCategoryId) return;
+  const n = catSites(activeCategoryId).filter(e => categorySearchUrl(e, '')).length;
+  document.getElementById('searchPrefix').textContent = '>_';
+  document.getElementById('searchInput').placeholder = n
+    ? 'search ' + (n === 1 ? '1 site' : 'all ' + n + ' sites') + ' in ' + catPathLabel(activeCategoryId) + '...'
+    : 'select or add a site below...';
+}
+
 function setSubEngine(id) {
   const e = ENGINES.find(en => en.id === id && en.parent);
   if (!e) return;
+  if (e.category) { selectCategory(id); return; }
   activeSubEngineId = id;
   activeCategoryId = null;
-  document.querySelectorAll('#engineList .engine-btn, #aiSubrow .engine-btn').forEach(b => b.classList.remove('active'));
-  const subBtn = document.querySelector('#aiSubrow .engine-btn[data-id="' + id + '"]');
-  if (subBtn) subBtn.classList.add('active');
-  const catBtn = document.querySelector('#engineList .category-btn[data-cat-id="' + e.parent + '"]');
-  if (catBtn) catBtn.classList.add('active');
+  openCategoryId = e.parent;
+  activeEngine = Math.max(0, VISIBLE_ENGINES.findIndex(v => v.id === catPathIds(id)[0]));
+  buildEngines();
   document.getElementById('searchPrefix').textContent = e.direct ? '✦_' : '>_';
   document.getElementById('searchInput').placeholder = e.direct
     ? 'open ' + e.name + '...'
@@ -4114,24 +4119,14 @@ function setEngine(i) {
   activeEngine = i;
   activeSubEngineId = null;
   exitSubrow();
-  document.querySelectorAll('#engineList .engine-btn, #aiSubrow .engine-btn').forEach(b => b.classList.remove('active'));
-  const btn = document.querySelectorAll('#engineList .engine-btn')[i];
-
-  if (e.category) {
-    activeCategoryId = e.id;
-    if (btn) btn.classList.add('active');
-    document.getElementById('searchPrefix').textContent = '>_';
-    document.getElementById('searchInput').placeholder = 'select a site below...';
-    setOpenCategory(e.id);
-  } else {
-    activeCategoryId = null;
-    if (btn) btn.classList.add('active');
-    document.getElementById('searchPrefix').textContent = e.direct ? '✦_' : '>_';
-    document.getElementById('searchInput').placeholder = e.direct
-      ? 'open ' + e.name + '...'
-      : 'search ' + e.name.toLowerCase().replace(' ✦','') + '...';
-    setOpenCategory(null);
-  }
+  if (e.category) { selectCategory(e.id); return; }
+  activeCategoryId = null;
+  openCategoryId = null;
+  buildEngines();
+  document.getElementById('searchPrefix').textContent = e.direct ? '✦_' : '>_';
+  document.getElementById('searchInput').placeholder = e.direct
+    ? 'open ' + e.name + '...'
+    : 'search ' + e.name.toLowerCase().replace(' ✦','') + '...';
   hideAiMessage();
 }
 
@@ -4212,7 +4207,7 @@ function doSearch(query) {
   }
   // ── fallback: use active engine ──
   if (activeCategoryId) {
-    showAiMessage('Please select a site below subcategory');
+    searchWholeCategory(activeCategoryId, query);
     return;
   }
   const e = activeSubEngineId ? ENGINES.find(en => en.id === activeSubEngineId) : VISIBLE_ENGINES[activeEngine];
@@ -4224,30 +4219,72 @@ function doSearch(query) {
   openResult(url);
 }
 
-// tracks whether keyboard focus is currently in the sub-row (-1 = top row)
+// ── searching a whole category: one tab per site in it (and in the categories inside it) ──
+function categorySearchUrl(e, query) {
+  const q = encodeURIComponent(query);
+  if (!e.direct) return e.url.includes('%s') ? e.url.replace('%s', () => q) : e.url + q;
+  if (!e._custom) return ''; // built-in open-only sites (Claude, Speedtest…) can't take a search
+  // a site saved as a plain address has no search URL — use Google limited to that site
+  try { return 'https://www.google.com/search?q=' + encodeURIComponent('site:' + new URL(e.url).hostname.replace(/^www\./, '') + ' ' + query); }
+  catch (err) { return ''; }
+}
+
+function searchWholeCategory(catId, query) {
+  const box = document.getElementById('catSearchBlocked');
+  box.hidden = true;
+  if (!query) return;
+  const seen = new Set();
+  const jobs = catSites(catId).map(e => ({ name: e.name, url: categorySearchUrl(e, query) }))
+    .filter(j => j.url && !seen.has(j.url) && seen.add(j.url));
+  if (!jobs.length) { showAiMessage('no searchable sites in this category yet'); return; }
+  if (jobs.length === 1) { openResult(jobs[0].url); return; }
+  if (jobs.length > 10 && !confirm('open ' + jobs.length + ' tabs, one for each site in "' + catPathLabel(catId) + '"?')) return;
+  const blocked = jobs.filter(j => {
+    const w = window.open(j.url, '_blank'); // no 'noopener' here: it would hide whether the tab was blocked
+    if (!w) return true;
+    try { w.opener = null; } catch (err) {}
+    return false;
+  });
+  if (!blocked.length) return;
+  // browsers allow one new tab per keypress until pop-ups are allowed for the page
+  box.textContent = 'your browser blocked ' + blocked.length + ' of ' + jobs.length + ' tabs. allow pop-ups for this page to open them all at once, or click: ';
+  blocked.forEach(j => {
+    const a = document.createElement('a');
+    a.href = j.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = j.name;
+    box.appendChild(a);
+  });
+  box.hidden = false;
+}
+
+// tracks whether keyboard focus is currently in a sub-row (-1 = top row), and which one
 let subKbdIdx = -1;
+let subKbdLevel = 0;
 
 function getSubrowBtns() {
-  return Array.from(document.querySelectorAll('#aiSubrow .engine-btn'));
+  const row = document.querySelectorAll('#aiSubrow .engine-subrow-level')[subKbdLevel];
+  return row ? Array.from(row.querySelectorAll('.engine-btn[data-id]')) : [];
 }
 
-function highlightSubKbd(idx) {
-  const btns = getSubrowBtns();
-  btns.forEach((b, i) => b.classList.toggle('kbd-focus', i === idx));
-}
-
-function enterSubrow() {
-  const btns = getSubrowBtns();
-  if (!btns.length) return false;
-  subKbdIdx = 0;
-  highlightSubKbd(0);
-  setSubEngine(btns[0].dataset.id);
+// select button idx of the current keyboard row (selecting redraws, so highlight after)
+function subKbdGo(idx) {
+  const btn = getSubrowBtns()[idx];
+  if (!btn) return false;
+  setSubEngine(btn.dataset.id);
+  subKbdIdx = idx;
+  getSubrowBtns().forEach((b, i) => b.classList.toggle('kbd-focus', i === idx));
   return true;
 }
 
+function enterSubrow() {
+  // start in the selected category's own row
+  subKbdLevel = activeCategoryId ? catPath(activeCategoryId).length - 1 : 0;
+  return subKbdGo(0);
+}
+
 function exitSubrow() {
-  highlightSubKbd(-1);
+  document.querySelectorAll('#aiSubrow .kbd-focus').forEach(b => b.classList.remove('kbd-focus'));
   subKbdIdx = -1;
+  subKbdLevel = 0;
 }
 
 document.getElementById('searchInput').addEventListener('keydown', e => {
@@ -4262,9 +4299,7 @@ document.getElementById('searchInput').addEventListener('keydown', e => {
       // Tab in sub-row: advance to next sub, or wrap back to top row
       const btns = getSubrowBtns();
       if (subKbdIdx < btns.length - 1) {
-        subKbdIdx++;
-        highlightSubKbd(subKbdIdx);
-        setSubEngine(btns[subKbdIdx].dataset.id);
+        subKbdGo(subKbdIdx + 1);
       } else {
         exitSubrow();
         setEngine((activeEngine + 1) % VISIBLE_ENGINES.length);
@@ -4279,33 +4314,42 @@ document.getElementById('searchInput').addEventListener('keydown', e => {
       const cur = VISIBLE_ENGINES[activeEngine];
       if (cur && cur.category) {
         e.preventDefault();
-        if (openCategoryId !== cur.id) setOpenCategory(cur.id);
+        if (!openCategoryId) setOpenCategory(cur.id);
         enterSubrow();
       }
+    } else if (activeCategoryId && ENGINES.some(en => en.parent === activeCategoryId)) {
+      // on a nested category: step down into its row
+      e.preventDefault();
+      subKbdLevel++;
+      subKbdGo(0);
     }
   }
   if (e.key === 'ArrowUp') {
     if (subKbdIdx >= 0) {
       e.preventDefault();
-      exitSubrow();
+      // back up to the category this row belongs to
+      const parent = catPath(activeSubEngineId || activeCategoryId).slice(-2)[0];
+      if (subKbdLevel > 0) {
+        subKbdLevel--;
+        subKbdGo(getSubrowBtns().findIndex(b => b.dataset.id === parent.id));
+      } else {
+        exitSubrow();
+        selectCategory(parent.id);
+      }
     }
   }
   if (e.key === 'ArrowRight') {
     if (subKbdIdx >= 0) {
       e.preventDefault();
       const btns = getSubrowBtns();
-      subKbdIdx = (subKbdIdx + 1) % btns.length;
-      highlightSubKbd(subKbdIdx);
-      setSubEngine(btns[subKbdIdx].dataset.id);
+      subKbdGo((subKbdIdx + 1) % btns.length);
     }
   }
   if (e.key === 'ArrowLeft') {
     if (subKbdIdx >= 0) {
       e.preventDefault();
       const btns = getSubrowBtns();
-      subKbdIdx = (subKbdIdx - 1 + btns.length) % btns.length;
-      highlightSubKbd(subKbdIdx);
-      setSubEngine(btns[subKbdIdx].dataset.id);
+      subKbdGo((subKbdIdx - 1 + btns.length) % btns.length);
     }
   }
 });
@@ -6649,8 +6693,46 @@ function findNickLocation(nick) {
 }
 function nickLocationLabel(loc) {
   return loc.type === 'bookmark'
-    ? `your bookmark "${loc.name}" (in "${loc.category.replace(/-/g, ' ')}")`
+    ? `your bookmark "${loc.name}" (in "${catLabel(loc.category).replace(/-/g, ' ')}")`
     : `your search engine "${loc.name}"`;
+}
+
+// ══════════════════════════════
+//  NESTED CATEGORIES
+//  bookmarks stays one flat { key: [...] } object; a nested category's key is
+//  its full path ("shopping›local"), so sync, finder, undo, drag-in and the
+//  extension all keep working on plain keys.
+// ══════════════════════════════
+const CAT_SEP = '›';
+const catKeyPart  = name => String(name || '').split(CAT_SEP).join(' ').trim().toLowerCase().replace(/\s+/g, '-');
+const catParent   = key => key.includes(CAT_SEP) ? key.slice(0, key.lastIndexOf(CAT_SEP)) : '';
+const catLeaf     = key => key.slice(key.lastIndexOf(CAT_SEP) + 1);
+const catLabel    = key => key.split(CAT_SEP).join(' ' + CAT_SEP + ' ');
+const catWithin   = (key, root) => key === root || key.startsWith(root + CAT_SEP);
+const catChildren = parent => Object.keys(bookmarks).filter(k => catParent(k) === parent);
+function catTreeOrder(parent = '') {
+  return catChildren(parent).flatMap(k => [k, ...catTreeOrder(k)]);
+}
+// the selected category's own row is folded open only while this names it; rows
+// above the selected category are always open (starts folded on page load)
+let bmOpenCat = '';
+const catIsOpen = key => key === activeCategory ? bmOpenCat === key : catWithin(activeCategory, key);
+// a synced or extension-made "a›b" may arrive without its "a"
+function catEnsureParents() {
+  Object.keys(bookmarks).forEach(k => {
+    for (let p = catParent(k); p; p = catParent(p)) if (!bookmarks[p]) bookmarks[p] = [];
+  });
+}
+function catAdd(parent, name) {
+  if (name === undefined) name = prompt(parent ? 'new category inside "' + catLabel(parent) + '":' : 'category name:');
+  const part = catKeyPart(name);
+  if (!part) return false;
+  const key = parent ? parent + CAT_SEP + part : part;
+  if (bookmarks[key]) { alert('category already exists'); return false; }
+  bookmarks[key] = [];
+  activeCategory = key;
+  saveBookmarks(); buildCategoryTabs(); renderBookmarks();
+  return true;
 }
 
 // ── Category context menu ──
@@ -6659,37 +6741,50 @@ const catCtxMenu = document.createElement('div');
 catCtxMenu.className = 'ctx-menu';
 catCtxMenu.id = 'catCtxMenu';
 catCtxMenu.innerHTML = `
+  <div class="ctx-item" id="catCtxAddBm">＋ &nbsp;add bookmark</div>
+  <div class="ctx-item" id="catCtxAddCat">▸ &nbsp;add category inside</div>
+  <div class="ctx-sep"></div>
   <div class="ctx-item" id="catCtxEdit">✎ &nbsp;rename</div>
   <div class="ctx-sep"></div>
   <div class="ctx-item" id="catCtxRemove" style="color:var(--red)">✕ &nbsp;remove</div>
 `;
 document.body.appendChild(catCtxMenu);
 
-catCtxMenu.querySelector('#catCtxEdit').addEventListener('click', () => {
+catCtxMenu.addEventListener('click', () => catCtxMenu.classList.remove('visible'));
+catCtxMenu.querySelector('#catCtxAddBm').addEventListener('click', () => {
   if (!catCtxTarget) return;
-  const newName = prompt('rename category:', catCtxTarget);
-  if (!newName || !newName.trim()) return;
-  const newKey = newName.trim().toLowerCase().replace(/\s+/g,'-');
-  if (newKey === catCtxTarget) return;
+  activeCategory = catCtxTarget;
+  buildCategoryTabs(); renderBookmarks(); openModal();
+});
+catCtxMenu.querySelector('#catCtxAddCat').addEventListener('click', () => { if (catCtxTarget) catAdd(catCtxTarget); });
+
+catCtxMenu.querySelector('#catCtxEdit').addEventListener('click', () => {
+  const old = catCtxTarget;
+  if (!old) return;
+  const part = catKeyPart(prompt('rename category:', catLeaf(old)));
+  if (!part || part === catLeaf(old)) return;
+  const newKey = catParent(old) ? catParent(old) + CAT_SEP + part : part;
   if (bookmarks[newKey]) { alert('category already exists'); return; }
-  const entries = bookmarks[catCtxTarget];
-  const keys = Object.keys(bookmarks);
-  const newBookmarks = {};
-  keys.forEach(k => { newBookmarks[k === catCtxTarget ? newKey : k] = bookmarks[k]; });
-  bookmarks = newBookmarks;
-  bmRowsRenameCat(catCtxTarget, newKey);
-  if (activeCategory === catCtxTarget) activeCategory = newKey;
+  // everything nested inside is renamed along with it
+  const moved = k => catWithin(k, old) ? newKey + k.slice(old.length) : k;
+  const renamed = {};
+  Object.keys(bookmarks).forEach(k => { renamed[moved(k)] = bookmarks[k]; });
+  Object.keys(bmRows).filter(k => catWithin(k, old)).forEach(k => bmRowsRenameCat(k, moved(k)));
+  bookmarks = renamed;
+  activeCategory = moved(activeCategory);
+  bmOpenCat = moved(bmOpenCat);
   saveBookmarks(); buildCategoryTabs(); renderBookmarks();
 });
 
 catCtxMenu.querySelector('#catCtxRemove').addEventListener('click', () => {
-  if (!catCtxTarget) return;
-  if (!confirm('remove category "' + catCtxTarget + '" and all its bookmarks?')) return;
-  delete bookmarks[catCtxTarget];
-  bmRowsRenameCat(catCtxTarget, null);
-  const remaining = Object.keys(bookmarks);
-  activeCategory = remaining[0] || '';
-  if (!activeCategory) bookmarks['general'] = [];
+  const old = catCtxTarget;
+  if (!old) return;
+  const nested = Object.keys(bookmarks).filter(k => k !== old && catWithin(k, old)).length;
+  if (!confirm('remove category "' + catLabel(old) + '"' + (nested ? ', the ' + nested + ' categor' + (nested === 1 ? 'y' : 'ies') + ' inside it,' : '') + ' and all its bookmarks?')) return;
+  Object.keys(bookmarks).filter(k => catWithin(k, old)).forEach(k => delete bookmarks[k]);
+  Object.keys(bmRows).filter(k => catWithin(k, old)).forEach(k => bmRowsRenameCat(k, null));
+  if (!Object.keys(bookmarks).length) bookmarks['general'] = [];
+  if (!bookmarks[activeCategory]) activeCategory = bmOpenCat = bookmarks[catParent(old)] ? catParent(old) : Object.keys(bookmarks)[0];
   saveBookmarks(); buildCategoryTabs(); renderBookmarks();
 });
 
@@ -6769,33 +6864,32 @@ let catDragSrc = null;
 function buildCategoryTabs() {
   const el = document.getElementById('categoryTabs');
   el.innerHTML = '';
-  const cats = Object.keys(bookmarks);
-  const addBtn = document.createElement('button');
-  addBtn.className = 'cat-tab';
-  addBtn.textContent = '+ cat';
-  addBtn.style.color = 'var(--text3)';
-  addBtn.addEventListener('click', () => {
-    const name = prompt('category name:');
-    if (name && name.trim()) {
-      const key = name.trim().toLowerCase().replace(/\s+/g,'-');
-      if (!bookmarks[key]) { bookmarks[key] = []; saveBookmarks(); activeCategory = key; buildCategoryTabs(); renderBookmarks(); }
-    }
-  });
-  cats.forEach(cat => {
+  catEnsureParents();
+  const makeTab = cat => {
     const btn = document.createElement('button');
     const isOsint = cat === 'osint' || cat.startsWith('osint ·');
-    btn.className = 'cat-tab' + (cat === activeCategory ? ' active' : '') + (isOsint ? ' family-osint' : '');
-    btn.textContent = cat;
+    btn.className = 'cat-tab' + (cat === activeCategory ? ' active' : catWithin(activeCategory, cat) ? ' in-path' : '') + (isOsint ? ' family-osint' : '');
+    btn.textContent = catLeaf(cat);
+    btn.dataset.cat = cat;
+    if (catChildren(cat).length) {
+      const caret = document.createElement('span');
+      caret.className = 'ai-caret' + (catIsOpen(cat) ? ' open' : '');
+      btn.appendChild(caret);
+    }
 
-    // click to select
-    btn.addEventListener('click', () => { activeCategory = cat; buildCategoryTabs(); renderBookmarks(); });
+    // click to select and fold open; clicking the selected, open one folds it closed
+    btn.addEventListener('click', () => {
+      bmOpenCat = cat === activeCategory && bmOpenCat === cat ? '' : cat;
+      activeCategory = cat;
+      buildCategoryTabs(); renderBookmarks();
+    });
 
     // right-click context
     btn.addEventListener('contextmenu', e => {
       e.preventDefault(); e.stopPropagation();
       catCtxTarget = cat;
       catCtxMenu.style.left = Math.min(e.clientX, window.innerWidth - 160) + 'px';
-      catCtxMenu.style.top = Math.min(e.clientY, window.innerHeight - 80) + 'px';
+      catCtxMenu.style.top = Math.min(e.clientY, window.innerHeight - 150) + 'px';
       catCtxMenu.classList.add('visible');
     });
 
@@ -6829,7 +6923,7 @@ function buildCategoryTabs() {
     btn.addEventListener('dragover', e => {
       if (bmLocked) return;
       // Accept either a category being reordered OR a bookmark being moved in.
-      const acceptingCat = catDragSrc && catDragSrc !== cat;
+      const acceptingCat = catDragSrc && catDragSrc !== cat && catParent(catDragSrc) === catParent(cat);
       const acceptingBm  = bmDragSrc !== null && cat !== activeCategory;
       if (!acceptingCat && !acceptingBm) return;
       e.preventDefault();
@@ -6866,7 +6960,7 @@ function buildCategoryTabs() {
 
       // ── Case 2: a category was dropped onto another → reorder ──
       const src = catDragSrc;
-      if (!src || src === cat) return;
+      if (!src || src === cat || catParent(src) !== catParent(cat)) return;
       const keys = Object.keys(bookmarks);
       const fromIdx = keys.indexOf(src);
       const toIdx   = keys.indexOf(cat);
@@ -6881,12 +6975,33 @@ function buildCategoryTabs() {
       renderBookmarks();
     });
 
-    el.appendChild(btn);
+    return btn;
+  };
+  const addButton = () => {
+    const b = document.createElement('button');
+    b.className = 'cat-tab add-square';
+    b.textContent = '+';
+    b.title = 'add bookmark or category';
+    b.addEventListener('click', openAddModal);
+    return b;
+  };
+  // top level (with the only "+"), then a row for each step of the selected
+  // path that is folded open and has categories inside it
+  const path = [''];
+  if (bookmarks[activeCategory]) activeCategory.split(CAT_SEP).forEach((_, i, parts) => path.push(parts.slice(0, i + 1).join(CAT_SEP)));
+  path.forEach((parent, lvl) => {
+    const inside = catChildren(parent);
+    if (lvl && (!inside.length || !catIsOpen(parent))) return;
+    const row = document.createElement('div');
+    row.className = 'cat-level' + (lvl ? ' sub' : '');
+    row.style.setProperty('--lvl', lvl);
+    inside.forEach(c => row.appendChild(makeTab(c)));
+    if (!lvl) row.appendChild(addButton());
+    el.appendChild(row);
   });
-  el.appendChild(addBtn);
   const sel = document.getElementById('bmCat');
   sel.innerHTML = '';
-  cats.forEach(c => { const o = document.createElement('option'); o.value = c; o.textContent = c; sel.appendChild(o); });
+  catTreeOrder().forEach(c => { const o = document.createElement('option'); o.value = c; o.textContent = catLabel(c); sel.appendChild(o); });
 }
 
 // ── Bookmark drag state ──
@@ -7152,6 +7267,7 @@ function bmSubmitRowName() {
   bmRows[activeCategory] = list;
   saveBmRows(); bmCloseRowName(); renderBookmarks();
 }
+document.getElementById('ctxAddCat').addEventListener('click', () => catAdd(activeCategory));
 document.getElementById('ctxAddRow').addEventListener('click', () => bmOpenRowName({ type: 'add' }));
 document.getElementById('bmRowNameOk').addEventListener('click', bmSubmitRowName);
 document.getElementById('bmRowNameCancel').addEventListener('click', bmCloseRowName);
@@ -7715,7 +7831,7 @@ document.querySelector('.mid-col .panel').addEventListener('contextmenu', e => {
 
 function posCtx(x, y) {
   ctxMenu.style.left = Math.min(x, window.innerWidth - 160) + 'px';
-  ctxMenu.style.top = Math.min(y, window.innerHeight - 100) + 'px';
+  ctxMenu.style.top = Math.min(y, window.innerHeight - 200) + 'px';
   ctxMenu.classList.add('visible');
 }
 
@@ -7779,9 +7895,35 @@ function openModal(bm, idx, row) {
   // Track whether the user has hand-picked an icon. When editing an existing
   // bookmark we treat its icon as user-set so we don't clobber it.
   document.getElementById('bmIcon').dataset.userset = bm && bm.icon ? '1' : '';
+  // plain add / edit: no bookmark-or-category picker (openAddModal turns it on)
+  document.getElementById('modalTitle').style.display = '';
+  document.getElementById('bmTypeSelect').style.display = 'none';
   document.getElementById('modalOverlay').classList.add('visible');
-  document.getElementById('bmName').focus();
+  setBmModalType('bookmark');
 }
+
+// the "+" square: same modal with a bookmark / category picker on top
+function openAddModal() {
+  openModal();
+  document.getElementById('modalTitle').style.display = 'none';
+  document.getElementById('bmTypeSelect').style.display = '';
+  document.getElementById('bmNewCatName').value = '';
+  const sel = document.getElementById('bmNewCatParent');
+  sel.innerHTML = '';
+  sel.appendChild(new Option('— top row —', ''));
+  catTreeOrder().forEach(c => sel.appendChild(new Option(catLabel(c), c)));
+}
+function setBmModalType(type) {
+  const isCat = type === 'category';
+  document.getElementById('bmTypeSelect').value = type;
+  document.getElementById('bmFields').style.display = isCat ? 'none' : '';
+  document.getElementById('bmNewCatFields').style.display = isCat ? '' : 'none';
+  document.getElementById(isCat ? 'bmNewCatName' : 'bmName').focus();
+}
+document.getElementById('bmTypeSelect').addEventListener('change', e => setBmModalType(e.target.value));
+document.getElementById('bmNewCatName').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); document.getElementById('modalSave').click(); }
+});
 
 // ── Emoji auto-assignment ──
 // Keyword → emoji table. First match wins; checked against name + url + nick.
@@ -7866,6 +8008,10 @@ document.getElementById('modalCancel').addEventListener('click', () => document.
 document.getElementById('modalOverlay').addEventListener('click', e => { if (e.target === document.getElementById('modalOverlay')) document.getElementById('modalOverlay').classList.remove('visible'); });
 
 document.getElementById('modalSave').addEventListener('click', () => {
+  if (document.getElementById('bmTypeSelect').value === 'category') {
+    if (catAdd(document.getElementById('bmNewCatParent').value, document.getElementById('bmNewCatName').value)) document.getElementById('modalOverlay').classList.remove('visible');
+    return;
+  }
   const name = document.getElementById('bmName').value.trim();
   const url  = document.getElementById('bmUrl').value.trim();
   let nick = document.getElementById('bmNick').value.trim().toLowerCase().replace(/\s+/g,'');
@@ -7897,8 +8043,14 @@ document.getElementById('modalSave').addEventListener('click', () => {
       if (idx2 > -1) ENGINES.splice(idx2, 1);
       delete NICK_MAP[old.nick];
     }
-    if (old.row) bm.row = old.row; // editing keeps the bookmark in its row
-    bookmarks[activeCategory][editIdx] = bm;
+    if (cat && cat !== activeCategory && bookmarks[cat]) {
+      bookmarks[activeCategory].splice(editIdx, 1); // picked another category → move it there
+      bookmarks[cat].push(bm);
+      activeCategory = cat;
+    } else {
+      if (old.row) bm.row = old.row; // editing keeps the bookmark in its row
+      bookmarks[activeCategory][editIdx] = bm;
+    }
   } else {
     if (!bookmarks[cat]) bookmarks[cat] = [];
     if (bmModalRow && cat === activeCategory && bmRowsFor(cat).includes(bmModalRow)) bm.row = bmModalRow;
@@ -7944,9 +8096,9 @@ function buildBulkCatOptions() {
   optAll.value = '__all__';
   optAll.textContent = '— all categories (icon fill-in only) —';
   sel.appendChild(optAll);
-  Object.keys(data).forEach(c => {
+  (bulkTarget === 'osint' ? Object.keys(data) : catTreeOrder()).forEach(c => {
     const o = document.createElement('option');
-    o.value = c; o.textContent = c;
+    o.value = c; o.textContent = catLabel(c);
     sel.appendChild(o);
   });
   const optNew = document.createElement('option');
@@ -10240,8 +10392,9 @@ function fbMergeData(local, remote) {
   // engines — merge by nick, deduplicate
   const engLocal  = Array.isArray(local.engines)  ? local.engines  : [];
   const engRemote = Array.isArray(remote.engines) ? remote.engines : [];
-  const engNicks  = new Set(engRemote.map(e => (e.nick || '').toLowerCase()));
-  merged.engines  = [...engRemote, ...engLocal.filter(e => !engNicks.has((e.nick || '').toLowerCase()))];
+  const engKey    = e => e.category ? 'category:' + e.id : (e.nick || '').toLowerCase(); // categories have no nick
+  const engNicks  = new Set(engRemote.map(engKey));
+  merged.engines  = [...engRemote, ...engLocal.filter(e => !engNicks.has(engKey(e)))];
 
   // engine deletions — union, so a delete on either device always sticks
   const delLocal  = Array.isArray(local.engineDeleted)  ? local.engineDeleted  : [];
@@ -15339,7 +15492,8 @@ window.addEventListener('storage', e => {
   // Which category a drop at this spot would go into.
   function targetFor(t, e) {
     const tab = e.target.closest ? e.target.closest(t.tabSel) : null;
-    if (tab && t.cats().includes(tab.textContent)) return { cat: tab.textContent, tab };
+    const cat = tab && (tab.dataset.cat || tab.textContent);
+    if (tab && t.cats().includes(cat)) return { cat, tab };
     return { cat: t.active(), tab: null };
   }
 
