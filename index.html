@@ -2915,6 +2915,7 @@
     <h3 id="modalTitle">add bookmark</h3>
     <select id="bmTypeSelect" class="modal-type-select" style="display:none;">
       <option value="bookmark">add bookmark</option>
+      <option value="several">paste several bookmarks</option>
       <option value="category">add category</option>
     </select>
     <div id="bmNewCatFields" style="display:none;">
@@ -3038,6 +3039,11 @@
 <div class="modal-overlay" id="bulkAddOverlay">
   <div class="modal" style="width:480px;">
     <h3 id="bulkModalTitle">add bookmarks</h3>
+    <select id="bulkTypeSelect" class="modal-type-select" style="display:none;">
+      <option value="bookmark">add bookmark</option>
+      <option value="several">paste several bookmarks</option>
+      <option value="category">add category</option>
+    </select>
     <label>PASTE SITES <span style="color:var(--text3);font-size:9px;letter-spacing:0;">— one per line · leave empty to just fill in missing icons below</span></label>
     <textarea id="bulkText" rows="5" spellcheck="false" placeholder="github.com&#10;Hacker News | https://news.ycombinator.com | hn&#10;Shodan https://shodan.io"
       style="width:100%;background:var(--bg3);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:11px;padding:8px;outline:none;caret-color:var(--accent);resize:vertical;margin-bottom:6px;box-sizing:border-box;line-height:1.6;"></textarea>
@@ -3591,7 +3597,7 @@ function markEngineDeleted(engine) {
 }
 
 // ── engine edit modal helpers ──
-function openEngineEditModal(engine, isVisible, onSave, onDelete, onSaveCategory) {
+function openEngineEditModal(engine, isVisible, onSave, onDelete, onSaveCategory, onSaveSeveral) {
   // reuse the bookmark modal structure with different fields
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay visible';
@@ -3615,6 +3621,7 @@ function openEngineEditModal(engine, isVisible, onSave, onDelete, onSaveCategory
       ${showTypePicker
         ? `<select id="eeTypeSelect" class="modal-type-select">
              <option value="engine">add engine</option>
+             ${onSaveSeveral ? '<option value="several">paste several engines</option>' : ''}
              <option value="category">add category</option>
            </select>`
         : `<h3>${engine ? 'edit engine' : 'add engine'}</h3>`}
@@ -3626,6 +3633,16 @@ function openEngineEditModal(engine, isVisible, onSave, onDelete, onSaveCategory
         <input type="text" id="eeNick" value="${escHtml(engine ? engine.nick : '')}" placeholder="g" maxlength="20" style="font-family:var(--mono);">
         <label>URL &nbsp;<span style="color:var(--text3);font-size:9px;letter-spacing:0;">replace the search query part with <span style="color:var(--accent);font-family:var(--mono);">%s</span> — e.g. <span style="color:var(--accent);font-family:var(--mono);">https://google.com/search?q=%s</span></span></label>
         <input type="text" id="eeUrl" value="${escHtml(displayUrl)}" placeholder="https://google.com/search?q=%s" style="font-family:var(--mono);font-size:11px;">
+      </div>
+
+      <div id="eeSeveralFields" style="display:none;">
+        <label>PASTE ENGINES <span style="color:var(--text3);font-size:9px;letter-spacing:0;">— one per line</span></label>
+        <textarea id="eeSeveral" rows="7" spellcheck="false" placeholder="https://www.amazon.com/s?k=%s&#10;eBay | https://www.ebay.com/sch/i.html?_nkw=%s&#10;Newegg | https://www.newegg.com/p/pl?d=%s | egg"
+          style="width:100%;background:var(--bg3);border:1px solid var(--border);border-radius:4px;color:var(--text);font-family:var(--mono);font-size:11px;padding:8px;outline:none;caret-color:var(--accent);resize:vertical;margin-bottom:6px;box-sizing:border-box;line-height:1.6;"></textarea>
+        <div style="font-family:var(--mono);font-size:9px;color:var(--text3);margin:-2px 0 12px;line-height:1.5;">
+          formats: search url &nbsp;·&nbsp; <span style="color:var(--text2)">name | search url | nick</span><br>
+          put <span style="color:var(--accent)">%s</span> where the search words go. a plain address like store.com just opens the site, but searching its whole category looks through it with google.
+        </div>
       </div>
 
       <div id="eeCategoryFields" style="display:none;">
@@ -3644,15 +3661,20 @@ function openEngineEditModal(engine, isVisible, onSave, onDelete, onSaveCategory
   const eeTypeSelect = overlay.querySelector('#eeTypeSelect');
   if (eeTypeSelect) {
     eeTypeSelect.addEventListener('change', () => {
-      const isCat = eeTypeSelect.value === 'category';
-      overlay.querySelector('#eeEngineFields').style.display = isCat ? 'none' : '';
-      overlay.querySelector('#eeCategoryFields').style.display = isCat ? '' : 'none';
-      (isCat ? overlay.querySelector('#ecN') : overlay.querySelector('#eeN')).focus();
+      const type = eeTypeSelect.value;
+      overlay.querySelector('#eeEngineFields').style.display = type === 'engine' ? '' : 'none';
+      overlay.querySelector('#eeSeveralFields').style.display = type === 'several' ? '' : 'none';
+      overlay.querySelector('#eeCategoryFields').style.display = type === 'category' ? '' : 'none';
+      overlay.querySelector({ engine: '#eeN', several: '#eeSeveral', category: '#ecN' }[type]).focus();
     });
   }
   overlay.querySelector('#eeN').focus();
 
   overlay.querySelector('#eeSave').addEventListener('click', () => {
+    if (eeTypeSelect && eeTypeSelect.value === 'several') {
+      if (onSaveSeveral(overlay.querySelector('#eeSeveral').value)) overlay.remove();
+      return;
+    }
     if (eeTypeSelect && eeTypeSelect.value === 'category') {
       const catName = overlay.querySelector('#ecN').value.trim();
       if (!catName) return;
@@ -3937,6 +3959,46 @@ function wireCategoryBtn(btn, e) {
   btn.addEventListener('contextmenu', ev => showCategoryCtx(ev, e));
 }
 
+// add one engine per pasted line to a category (parentId) or the main row (null);
+// returns false when nothing could be added, so the window stays open
+function addSeveralEngines(text, parentId) {
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  if (!lines.length) return false;
+  const existing = new Set(ENGINES.filter(e => (e.parent || null) === (parentId || null) && e.url && (parentId || e.show)).map(e => e.url));
+  const errors = [], stamp = Date.now();
+  let added = 0, dupes = 0, nicksTaken = 0;
+  lines.forEach((line, i) => {
+    const p = parseBulkLine(line);
+    const host = p && p.url ? hostOf(p.url) : '';
+    if (!p || p.error || !host || !host.includes('.')) { errors.push(line); return; }
+    let url = p.url;
+    if (!url.includes('%s') && url.endsWith('=')) url += '%s';
+    if (existing.has(url)) { dupes++; return; }
+    existing.add(url);
+    let nick = (p.nick || '').toLowerCase().replace(/\s+/g, '');
+    if (nick && findNickLocation(nick)) { nick = ''; nicksTaken++; }
+    if (!nick) {
+      // no nick given: use the site's address, which can't be mistaken for a normal search word
+      const base = host.replace(/^www\./, '');
+      nick = base;
+      for (let n = 2; findNickLocation(nick); n++) nick = base + '-' + n;
+    }
+    const engine = { id: 'custom_' + stamp + '_' + i, show: true, _custom: true, name: (p.name || bulkNameFromUrl(url)).slice(0, 30), nick, url,
+      direct: !url.includes('%s') && !url.includes('?q=') };
+    if (parentId) engine.parent = parentId;
+    ENGINES.push(engine);
+    NICK_MAP[nick] = engine;
+    added++;
+  });
+  if (added) { rebuildVisibleEngines(); buildEngines(); saveEngines(); }
+  let msg = 'added ' + added + ' search engine' + (added === 1 ? '' : 's') + (parentId ? ' to "' + catPathLabel(parentId) + '"' : '') + '.';
+  if (dupes) msg += '\n' + dupes + ' already there, skipped.';
+  if (nicksTaken) msg += '\n' + nicksTaken + ' nickname' + (nicksTaken === 1 ? ' was' : 's were') + ' already in use, so the site address is the nickname instead.';
+  if (errors.length) msg += '\n\ncouldn\'t read ' + errors.length + ' line' + (errors.length === 1 ? '' : 's') + ':\n' + errors.slice(0, 10).join('\n');
+  alert(msg);
+  return added > 0;
+}
+
 function engineAddBtn(parentId) {
   const addBtn = document.createElement('button');
   addBtn.className = 'engine-btn add-square';
@@ -3952,7 +4014,7 @@ function engineAddBtn(parentId) {
       rebuildVisibleEngines();
       buildEngines();
       saveEngines();
-    }, () => {}, (newCat) => createCategoryEngine(newCat.name, parentId));
+    }, () => {}, (newCat) => createCategoryEngine(newCat.name, parentId), text => addSeveralEngines(text, parentId));
   });
   return addBtn;
 }
@@ -7920,7 +7982,23 @@ function setBmModalType(type) {
   document.getElementById('bmNewCatFields').style.display = isCat ? '' : 'none';
   document.getElementById(isCat ? 'bmNewCatName' : 'bmName').focus();
 }
-document.getElementById('bmTypeSelect').addEventListener('change', e => setBmModalType(e.target.value));
+document.getElementById('bmTypeSelect').addEventListener('change', e => {
+  if (e.target.value !== 'several') { setBmModalType(e.target.value); return; }
+  // "paste several" is the bulk-add window, with the same picker on top
+  const cat = document.getElementById('bmCat').value;
+  document.getElementById('modalOverlay').classList.remove('visible');
+  openBulkModal('bookmarks');
+  document.getElementById('bulkCat').value = cat;
+  document.getElementById('bulkModalTitle').style.display = 'none';
+  document.getElementById('bulkTypeSelect').style.display = '';
+  document.getElementById('bulkTypeSelect').value = 'several';
+});
+document.getElementById('bulkTypeSelect').addEventListener('change', e => {
+  if (e.target.value === 'several') return;
+  document.getElementById('bulkAddOverlay').classList.remove('visible');
+  openAddModal();
+  setBmModalType(e.target.value);
+});
 document.getElementById('bmNewCatName').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); document.getElementById('modalSave').click(); }
 });
@@ -8112,6 +8190,8 @@ function buildBulkCatOptions() {
 function openBulkModal(target) {
   bulkTarget = target;
   bulkRow = null;
+  document.getElementById('bulkModalTitle').style.display = '';
+  document.getElementById('bulkTypeSelect').style.display = 'none'; // only shown when opened from the "+"
   document.getElementById('bulkModalTitle').textContent = target === 'osint' ? 'add osint tools' : 'add bookmarks';
   document.getElementById('bulkText').value = '';
   document.getElementById('bulkIconMode').value = 'auto';
@@ -8332,7 +8412,7 @@ document.getElementById('bulkSave').addEventListener('click', () => {
 
   document.getElementById('bulkAddOverlay').classList.remove('visible');
 
-  let msg = `added ${added} site${added === 1 ? '' : 's'} to "${catSel}".`;
+  let msg = `added ${added} site${added === 1 ? '' : 's'} to "${isOsint ? catSel : catLabel(catSel)}".`;
   if (skippedNicks) msg += `\n${skippedNicks} nickname${skippedNicks === 1 ? '' : 's'} skipped (already in use) — sites were still added, just without a search shortcut.`;
   if (errors.length) msg += `\n\ncouldn't parse ${errors.length} line${errors.length === 1 ? '' : 's'}:\n` + errors.slice(0, 10).join('\n');
   alert(msg);
